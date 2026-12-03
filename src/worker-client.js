@@ -6,37 +6,8 @@ function createTimeoutSignal(timeoutMs) {
   const timer = setTimeout(() => {
     controller.abort(new IsingSolverError('TIMEOUT', `Ising solve exceeded ${timeoutMs} ms`))
   }, timeoutMs)
-  timer.unref?.()
+  timer.unref()
   return { signal: controller.signal, clear: () => clearTimeout(timer) }
-}
-
-function combineSignals(signals) {
-  const live = signals.filter(Boolean)
-  if (live.length === 0) return { signal: undefined, cleanup: () => {} }
-  if (live.length === 1) return { signal: live[0], cleanup: () => {} }
-
-  const controller = new AbortController()
-  const listeners = []
-  const abortFrom = (signal) => {
-    if (!controller.signal.aborted) controller.abort(signal.reason)
-  }
-
-  for (const signal of live) {
-    if (signal.aborted) {
-      abortFrom(signal)
-      break
-    }
-    const listener = () => abortFrom(signal)
-    signal.addEventListener('abort', listener, { once: true })
-    listeners.push([signal, listener])
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      for (const [signal, listener] of listeners) signal.removeEventListener('abort', listener)
-    },
-  }
 }
 
 function envFingerprint(env) {
@@ -225,13 +196,11 @@ export class KaiwuWorkerClient {
 
   async request(payload, signal, timeoutMs, env) {
     const timeout = createTimeoutSignal(timeoutMs)
-    const combined = combineSignals([signal, timeout.signal])
+    const requestSignal = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal
 
     try {
-      await this.ensureStarted(combined.signal, env)
-      if (combined.signal?.aborted) {
-        throw combined.signal.reason ?? new IsingSolverError('ABORTED', 'Ising solve aborted')
-      }
+      await this.ensureStarted(requestSignal, env)
+      requestSignal.throwIfAborted()
 
       const handle = this.handle
       if (!handle?.stdin) throw new IsingSolverError('WORKER_NOT_READY', 'Kaiwu worker is not ready')
@@ -242,12 +211,12 @@ export class KaiwuWorkerClient {
       })
 
       const onAbort = () => {
-        const reason = combined.signal?.reason instanceof Error
-          ? combined.signal.reason
+        const reason = requestSignal.reason instanceof Error
+          ? requestSignal.reason
           : new IsingSolverError(signal?.aborted ? 'ABORTED' : 'TIMEOUT', 'Ising solve aborted')
         void this.stop(reason)
       }
-      combined.signal?.addEventListener('abort', onAbort, { once: true })
+      requestSignal.addEventListener('abort', onAbort, { once: true })
 
       try {
         const line = `${JSON.stringify({ id, ...payload })}\n`
@@ -260,11 +229,10 @@ export class KaiwuWorkerClient {
         if (error instanceof IsingSolverError) throw error
         throw new IsingSolverError('WORKER_IO_ERROR', errorMessage(error))
       } finally {
-        combined.signal?.removeEventListener('abort', onAbort)
+        requestSignal.removeEventListener('abort', onAbort)
       }
     } finally {
       timeout.clear()
-      combined.cleanup()
     }
   }
 

@@ -5,6 +5,7 @@ import { IsingSolverService } from './service.js'
 import { validateIsingMatrix } from './matrix.js'
 import { validateAndNormalizeResult } from './result.js'
 import { KaiwuWorkerClient } from './worker-client.js'
+import { KaiwuLicenseMcp } from './license-mcp.js'
 import { ManagedKaiwuRuntime } from './runtime-manager.js'
 import { IsingSolverError, errorMessage } from './errors.js'
 
@@ -81,8 +82,7 @@ export default class KaiwuIsingSolverProvider extends IsingSolverService {
 
     this.runtime = new ManagedKaiwuRuntime(ctx, config)
     this.clients = new Set()
-    this.activeSolves = 0
-    this.authorizationInProgress = false
+    this.licenseMcp = new KaiwuLicenseMcp(ctx, this.runtime)
     this.preparation = undefined
     this.workerPath = optionalString(config.workerPath ?? process.env.QBOSON_ISING_WORKER_PATH) ?? DEFAULT_WORKER_PATH
     this.cwd = optionalString(config.cwd) ?? process.cwd()
@@ -94,8 +94,17 @@ export default class KaiwuIsingSolverProvider extends IsingSolverService {
     })
   }
 
-  async workerClient(signal) {
-    const { python_executable: python } = await this.prepareRuntime(signal)
+  async workerClient(signal, onProgress, pythonExecutable) {
+    const runtime = pythonExecutable ? new ManagedKaiwuRuntime(this.ctx, { pythonExecutable, runtimeDir: this.runtime.root }) : this.runtime
+    const python = await runtime.resolvePython(signal, { onProgress })
+    const status = await this.checkRuntime(signal, python)
+    if (status.environment_status !== 'ready' || status.license_status !== 'valid') {
+      await this.prepareRuntime(signal, onProgress)
+      if (status.environment_status !== 'ready') {
+        throw new IsingSolverError('PYTHON_RUNTIME_INVALID', `${python} 的运行环境不可用。${status.message ?? '请通过 Kaiwu MCP 选择或创建 Python 3.10 / Kaiwu 1.4.3 求解环境。'}`, { python_executable: python })
+      }
+      throw new IsingSolverError('LICENSE_REQUIRED', `请对 ${python} 调用 mcp__kaiwu__auth_status / mcp__kaiwu__authenticate 完成授权，再使用同一 python_executable 求解。`, { python_executable: python })
+    }
     signal?.throwIfAborted()
     const client = new KaiwuWorkerClient(this.ctx, {
       pythonExecutable: python,
@@ -107,9 +116,9 @@ export default class KaiwuIsingSolverProvider extends IsingSolverService {
     return client
   }
 
-  async checkRuntime(signal) {
+  async checkRuntime(signal, pythonExecutable) {
     signal?.throwIfAborted()
-    const environment = await this.runtime.inspectEnvironment()
+    const environment = pythonExecutable ? { environment_status: 'ready', python_executable: pythonExecutable } : await this.runtime.inspectEnvironment()
     const result = { ...environment, license_status: 'not_checked', runtime_dir: this.runtime.root }
     if (!environment.python_executable) return result
     try {
@@ -120,78 +129,52 @@ export default class KaiwuIsingSolverProvider extends IsingSolverService {
       Object.assign(result, JSON.parse(stdout))
       const expectedVersion = /^kaiwu==([^\s]+)$/.exec(this.runtime.kaiwuSpec)?.[1]
       if (environment.environment_status === 'invalid'
-        || (!this.runtime.explicitPython && expectedVersion && result.kaiwu_version !== expectedVersion)) {
+        || (!pythonExecutable && !this.runtime.explicitPython && expectedVersion && result.kaiwu_version !== expectedVersion)) {
         result.environment_status = 'invalid'
-        result.message = '运行环境需要更新，请调用 prepare_kaiwu_runtime。'
+        result.message = '运行环境需要更新，请通过 Kaiwu MCP 检查并准备目标环境。'
       }
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted()
       result.environment_status = 'invalid'
-      result.message = 'Python 运行环境无法检查，请调用 prepare_kaiwu_runtime。'
+      result.message = `Python 运行环境无法检查：${errorMessage(error)}`
     }
     return result
   }
 
-  async prepareRuntime(signal) {
+  async prepareRuntime(signal, onProgress) {
     signal?.throwIfAborted()
     if (!this.preparation) {
-      const preparation = { controller: new AbortController(), waiters: 0 }
+      const preparation = { controller: new AbortController(), waiters: 0, listeners: new Set(), stage: '准备 Kaiwu 授权 MCP' }
       this.preparation = preparation
-      preparation.promise = this.prepareRuntimeOnce(preparation.controller.signal).finally(() => {
+      preparation.promise = this.licenseMcp.prepare(preparation.controller.signal, (stage) => {
+        preparation.stage = stage
+        for (const listener of preparation.listeners) listener(stage)
+      }).finally(() => {
         this.preparation = undefined
       })
     }
     const preparation = this.preparation
     preparation.waiters++
+    if (onProgress) {
+      preparation.listeners.add(onProgress)
+      onProgress(preparation.stage)
+    }
     try {
       return await waitForPreparation(preparation.promise, signal)
     } finally {
+      preparation.listeners.delete(onProgress)
       if (--preparation.waiters === 0 && this.preparation === preparation) preparation.controller.abort()
     }
   }
 
-  async prepareRuntimeOnce(signal) {
-    const status = await this.checkRuntime(signal)
-    signal.throwIfAborted()
-    if (status.environment_status === 'ready' && status.license_status === 'valid') {
-      const { python_executable, python_version, kaiwu_version, runtime_dir } = status
-      return { python_executable, python_version, kaiwu_version, runtime_dir }
-    }
-    return this.configureLicense(signal, { prepare: true })
-  }
-
-  async configureLicense(signal, { prepare = false } = {}) {
-    if (this.activeSolves || this.authorizationInProgress || (this.preparation && !prepare)) {
-      throw new IsingSolverError('KAIWU_RUNTIME_BUSY', '当前有求解或授权操作正在进行，请完成后重试。')
-    }
-    this.authorizationInProgress = true
-    try {
-      const python = await this.runtime.resolvePython(signal, prepare ? undefined : { autoSetup: false })
-      const mode = prepare ? '--authorize' : '--configure-license'
-      const stdout = await this.runtime.runChecked([python, this.workerPath, mode], {
-        env: { PYTHONUTF8: '1' }, signal, code: 'LICENSE_ERROR',
-      })
-      const info = {
-        ...JSON.parse(stdout),
-        runtime_dir: this.runtime.root,
-      }
-      return info
-    } finally {
-      this.authorizationInProgress = false
-    }
-  }
-
-  async solve(request, signal) {
+  async solve(request, signal, onProgress) {
     const dimension = validateIsingMatrix(request?.isingMatrix)
-    if (this.authorizationInProgress && !this.preparation) {
-      throw new IsingSolverError('KAIWU_RUNTIME_BUSY', '正在配置 Kaiwu 环境或授权，请完成后重试。')
-    }
     let client
     let taskName
     try {
-      client = await this.workerClient(signal)
-      this.activeSolves++
+      client = await this.workerClient(signal, onProgress, request.pythonExecutable)
       taskName = `${this.baseEnv.KAIWU_TASK_NAME_PREFIX}_${randomUUID().replaceAll('-', '').slice(0, 12)}`
+      onProgress?.('正在提交真机任务并等待结果，耗时取决于云端排队与计算')
       const raw = await client.request(
         { op: 'solve', ising_matrix: request.isingMatrix, task_name: taskName },
         signal,
@@ -211,7 +194,6 @@ export default class KaiwuIsingSolverProvider extends IsingSolverService {
         await client?.dispose()
       } finally {
         this.clients.delete(client)
-        if (client) this.activeSolves--
       }
     }
   }

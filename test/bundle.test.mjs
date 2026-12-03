@@ -27,7 +27,7 @@ test('installation bundle mounts three plugins with independent Skill registrati
     fibers.push(fiber)
   }
   await new Promise(setImmediate)
-  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime', 'configure_kaiwu_license', 'check_kaiwu_runtime']) {
+  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime']) {
     assert.ok(ctx.tools.get(name))
   }
   for (const name of ['kaiwu-coding-skill', 'kpp-coding-skill']) {
@@ -35,7 +35,7 @@ test('installation bundle mounts three plugins with independent Skill registrati
   }
   await fibers[0].dispose()
   await new Promise(setImmediate)
-  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime', 'configure_kaiwu_license', 'check_kaiwu_runtime']) {
+  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime']) {
     assert.equal(ctx.tools.get(name), undefined)
   }
   for (const name of ['kaiwu-coding-skill', 'kpp-coding-skill']) {

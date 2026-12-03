@@ -1,6 +1,6 @@
 {
   "name": "dsh-qboson-ising-solver",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "QBoson Kaiwu combinatorial optimization, KPP energy modeling and SPQC hardware solving for DeepSeek Harness",
   "repository": {
     "type": "git",
@@ -27,9 +27,7 @@
     "./runtime-manager": "./src/runtime-manager.js"
   },
   "files": [
-    "assets/kaiwu-coding-skill",
-    "assets/kpp-coding-skill",
-    "assets/branding",
+    "skills",
     "src",
     "types",
     "python/qboson_ising_worker/*.py",
@@ -39,7 +37,10 @@
     "examples/*.json",
     "examples/*.csv",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "mcp/kaiwu-license-mcp/pyproject.toml",
+    "mcp/kaiwu-license-mcp/run_server.py",
+    "mcp/kaiwu-license-mcp/kaiwu_license_mcp/*.py"
   ],
   "bin": {
     "dsh-ising-doctor": "bin/dsh-ising-doctor.js"
@@ -57,16 +58,18 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-subprocess": ">=0.2.0-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.2 <0.3.0-0",
-    "@deepseek-ai/dsh-fs": ">=0.2.0-rc.2 <0.3.0-0"
+    "@deepseek-ai/dsh-fs": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-0",
+    "@deepseek-ai/dsh-skill": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-0",
+    "@deepseek-ai/dsh-subprocess": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-0",
+    "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.2 <0.3.0-0 || ^0.2.2-0"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",
     "@deepseek-ai/dsh-app-boot": "0.2.2-rc.3",
     "@deepseek-ai/dsh-fs": "0.2.2-rc.3",
     "@deepseek-ai/dsh-fs-local": "0.2.2-rc.3",
+    "@deepseek-ai/dsh-mcp-client": "0.2.2-rc.3",
     "@deepseek-ai/dsh-skill": "0.2.2-rc.3",
     "@deepseek-ai/dsh-subprocess": "0.2.2-rc.3",
     "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.3",

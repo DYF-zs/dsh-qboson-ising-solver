@@ -37,7 +37,7 @@ async function setup(t, { filesystem = true, runtime = true } = {}) {
     assert.equal(fsFiber.state, 2)
   }
   const calls = []
-  const runtimeInfo = { python_executable: 'python', python_version: '3.10.21', kaiwu_version: '1.4.1', runtime_dir: directory }
+  const runtimeInfo = { mcp_ready: true, server_name: 'kaiwu', default_environment: directory }
   const solver = {
     async solve(request, signal) {
       calls.push({ request, signal })
@@ -45,15 +45,7 @@ async function setup(t, { filesystem = true, runtime = true } = {}) {
     },
   }
   if (runtime) {
-    solver.checkRuntime = async (signal) => {
-      signal.throwIfAborted()
-      return { ...runtimeInfo, environment_status: 'ready', license_status: 'valid' }
-    }
     solver.prepareRuntime = async (signal) => {
-      signal.throwIfAborted()
-      return runtimeInfo
-    }
-    solver.configureLicense = async (signal) => {
       signal.throwIfAborted()
       return runtimeInfo
     }
@@ -85,7 +77,7 @@ test('file tool persists all solutions with matrix provenance through real DSH t
   const saved = JSON.parse(await readFile(state.resultPath, 'utf8'))
   assert.deepEqual(saved.solutions, result.solutions)
   assert.equal(saved.matrix_sha256, createHash('sha256').update(JSON.stringify(matrix)).digest('hex'))
-  assert.deepEqual(state.calls[0].request, { isingMatrix: matrix })
+  assert.deepEqual(state.calls[0].request, { isingMatrix: matrix, pythonExecutable: undefined })
   await state.fiber.dispose()
   assert.equal(state.ctx.tools.get('solve_ising_file'), undefined)
 })
@@ -160,8 +152,6 @@ test('filesystem arrival, unload and reload only control the file tool', async (
   const assertCoreTools = async () => {
     assert.equal((await state.invoke('solve_ising', { ising_matrix: matrix })).isError, false)
     assert.deepEqual((await state.invoke('prepare_kaiwu_runtime', {})).value, state.runtimeInfo)
-    assert.deepEqual((await state.invoke('configure_kaiwu_license', {})).value, state.runtimeInfo)
-    assert.equal((await state.invoke('check_kaiwu_runtime', {})).value.environment_status, 'ready')
   }
   assert.equal(state.ctx.tools.get('solve_ising_file'), undefined)
   await assertCoreTools()
@@ -193,13 +183,13 @@ test('solver service removal unloads every solver-dependent tool and supports re
   const state = await setup(t)
   state.disposeSolver()
   await new Promise(setImmediate)
-  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime', 'configure_kaiwu_license', 'check_kaiwu_runtime']) {
+  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime']) {
     assert.equal(state.ctx.tools.get(name), undefined)
   }
   state.ctx.provide('isingSolver', state.solver)
   await state.fiber.inertia
   await new Promise(setImmediate)
-  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime', 'configure_kaiwu_license', 'check_kaiwu_runtime']) {
+  for (const name of ['solve_ising', 'solve_ising_file', 'prepare_kaiwu_runtime']) {
     assert.ok(state.ctx.tools.get(name))
   }
 })
@@ -274,7 +264,7 @@ test('DSH tool errors include the task name for platform lookup', async (t) => {
   assert.ok(JSON.stringify(outcome).includes(taskName))
 })
 
-test('runtime tool returns interpreter facts and pre-aborted calls never submit', async (t) => {
+test('runtime tool returns MCP readiness and pre-aborted calls never submit', async (t) => {
   const state = await setup(t)
   const outcome = await state.invoke('prepare_kaiwu_runtime', {})
   assert.equal(outcome.isError, false)
@@ -284,49 +274,7 @@ test('runtime tool returns interpreter facts and pre-aborted calls never submit'
   assert.equal(state.calls.length, 0)
 })
 
-test('License configuration is independently callable and never submits a solver task', async (t) => {
-  const state = await setup(t, { filesystem: false })
-  const outcome = await state.invoke('configure_kaiwu_license', {})
-  assert.equal(outcome.isError, false)
-  assert.deepEqual(outcome.value, state.runtimeInfo)
-  assert.equal((await state.invoke('configure_kaiwu_license', {}, AbortSignal.abort())).isError, true)
-  assert.equal(state.calls.length, 0)
-})
-
-test('runtime check returns actionable states through the DSH tool', async (t) => {
-  const state = await setup(t, { filesystem: false })
-  for (const [environment, license] of [['missing', 'not_checked'], ['invalid', 'not_checked'], ['ready', 'missing'], ['ready', 'invalid'], ['ready', 'valid']]) {
-    state.solver.checkRuntime = async () => ({ environment_status: environment, license_status: license, runtime_dir: state.directory })
-    const outcome = await state.invoke('check_kaiwu_runtime', {})
-    assert.equal(outcome.isError, false)
-    assert.equal(outcome.value.environment_status, environment)
-    assert.equal(outcome.value.license_status, license)
-  }
-  assert.equal(state.calls.length, 0)
-})
-
-test('preparation reuses a ready environment and valid License', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  const info = { python_executable: '/test/python', python_version: '3.10.22', kaiwu_version: '1.4.3', runtime_dir: '/test' }
-  provider.checkRuntime = async () => ({ ...info, environment_status: 'ready', license_status: 'valid' })
-  provider.configureLicense = async () => { throw new Error('Unexpected authorization') }
-  assert.deepEqual(await provider.prepareRuntime(), info)
-})
-
-test('preparation renews an invalid License without starting a solve worker', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'invalid' })
-  provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async () => JSON.stringify({ python_executable: '/test/python', python_version: '3.10.22', kaiwu_version: '1.4.3' })
-  assert.equal((await provider.prepareRuntime()).python_executable, '/test/python')
-  assert.equal(provider.clients.size, 0)
-})
-
-test('concurrent preparation shares authorization and cancelling one waiter preserves the others', async (t) => {
+test('concurrent preparation shares MCP startup and cancelling one waiter preserves the others', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const provider = new KaiwuProvider(ctx)
@@ -334,10 +282,10 @@ test('concurrent preparation shares authorization and cancelling one waiter pres
   provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'missing' })
   provider.runtime.resolvePython = async () => info.python_executable
   let finish, authorizationSignal, opened = 0
-  provider.runtime.runChecked = async (_argv, { signal }) => {
+  provider.licenseMcp.prepare = async (signal) => {
     opened++
     authorizationSignal = signal
-    return new Promise((resolve) => { finish = () => resolve(JSON.stringify(info)) })
+    return new Promise((resolve) => { finish = () => resolve(info) })
   }
   const controller = new AbortController()
   const first = provider.prepareRuntime(controller.signal)
@@ -345,37 +293,35 @@ test('concurrent preparation shares authorization and cancelling one waiter pres
   const second = provider.prepareRuntime()
   await new Promise(setImmediate)
   assert.equal(opened, 1)
-  await assert.rejects(provider.configureLicense(), { code: 'KAIWU_RUNTIME_BUSY' })
   controller.abort(new Error('First waiter cancelled'))
   await cancelled
   assert.equal(authorizationSignal.aborted, false)
   finish()
   assert.equal((await second).python_executable, info.python_executable)
-  assert.equal(provider.authorizationInProgress, false)
   assert.equal(provider.preparation, undefined)
 })
 
-test('shared authorization failure releases preparation for a successful retry', async (t) => {
+test('shared MCP startup failure releases preparation for a successful retry', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const provider = new KaiwuProvider(ctx)
   provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'invalid' })
   provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async () => { throw new Error('Authorization cancelled') }
+  provider.licenseMcp.prepare = async () => { throw new Error('Authorization cancelled') }
   const results = await Promise.allSettled([provider.prepareRuntime(), provider.prepareRuntime()])
   assert.ok(results.every((result) => result.status === 'rejected'))
-  provider.runtime.runChecked = async () => JSON.stringify({ python_executable: '/test/python' })
+  provider.licenseMcp.prepare = async () => ({ python_executable: '/test/python' })
   assert.equal((await provider.prepareRuntime()).python_executable, '/test/python')
 })
 
-test('cancelling all preparation callers stops the shared authorization', async (t) => {
+test('cancelling all preparation callers stops the shared MCP startup', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const provider = new KaiwuProvider(ctx)
   provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'missing' })
   provider.runtime.resolvePython = async () => '/test/python'
   let authorizationSignal
-  provider.runtime.runChecked = async (_argv, { signal }) => {
+  provider.licenseMcp.prepare = async (signal) => {
     authorizationSignal = signal
     return new Promise((_resolve, reject) => {
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
@@ -390,24 +336,6 @@ test('cancelling all preparation callers stops the shared authorization', async 
   await new Promise(setImmediate)
   assert.equal(authorizationSignal.aborted, true)
   assert.equal(provider.preparation, undefined)
-  assert.equal(provider.authorizationInProgress, false)
-})
-
-test('License configuration waits for active solving to finish', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  let finish
-  provider.workerClient = async () => ({ request: () => new Promise((resolve) => { finish = resolve }), async dispose() {} })
-  const solving = provider.solve({ isingMatrix: matrix })
-  await new Promise(setImmediate)
-  await assert.rejects(provider.configureLicense(), { code: 'KAIWU_RUNTIME_BUSY' })
-  finish(result)
-  assert.equal((await solving).task_name, result.task_name)
-  assert.equal(provider.activeSolves, 0)
-  provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async () => JSON.stringify({ python_executable: '/test/python' })
-  assert.equal((await provider.configureLicense()).python_executable, '/test/python')
 })
 
 test('concurrent solves complete independently and dispose their workers', async (t) => {
@@ -427,7 +355,6 @@ test('concurrent solves complete independently and dispose their workers', async
   const first = provider.solve({ isingMatrix: matrix })
   const second = provider.solve({ isingMatrix: matrix })
   await new Promise(setImmediate)
-  assert.equal(provider.activeSolves, 2)
   workers[1].finish({ ...result, task_name: 'second' })
   assert.equal((await second).task_name, 'second')
   assert.equal(workers[1].disposed, true)
@@ -436,11 +363,10 @@ test('concurrent solves complete independently and dispose their workers', async
   workers[0].finish(result)
   assert.equal((await first).task_name, result.task_name)
   assert.equal(workers[0].disposed, true)
-  assert.equal(provider.activeSolves, 0)
   assert.equal(provider.clients.size, 0)
 })
 
-test('failed solving disposes its worker and releases the active solve count', async (t) => {
+test('failed solving disposes and unregisters its worker', async (t) => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const provider = new KaiwuProvider(ctx)
@@ -454,7 +380,6 @@ test('failed solving disposes its worker and releases the active solve count', a
   await assert.rejects(provider.solve({ isingMatrix: matrix }), /Solver failed/)
   assert.equal(disposed, true)
   assert.equal(provider.clients.size, 0)
-  assert.equal(provider.activeSolves, 0)
 })
 
 test('cancelling the active solve releases the worker for the next request', async (t) => {
@@ -473,91 +398,14 @@ test('cancelling the active solve releases the worker for the next request', asy
   await new Promise(setImmediate)
   controller.abort(new Error('Cancelled active solve'))
   await rejected
-  assert.equal(provider.activeSolves, 0)
   provider.workerClient = async () => ({ request: async () => result, async dispose() {} })
   assert.equal((await provider.solve({ isingMatrix: matrix })).task_name, result.task_name)
-})
-
-test('authorization excludes new solves and releases the environment after cancellation', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  let rejectAuthorization
-  provider.runtime.resolvePython = () => new Promise((_resolve, reject) => { rejectAuthorization = reject })
-  const configuring = provider.configureLicense()
-  await assert.rejects(provider.solve({ isingMatrix: matrix }), { code: 'KAIWU_RUNTIME_BUSY' })
-  await assert.rejects(provider.configureLicense(), { code: 'KAIWU_RUNTIME_BUSY' })
-  rejectAuthorization(new Error('Authorization cancelled'))
-  await assert.rejects(configuring, /Authorization cancelled/)
-  provider.workerClient = async () => ({ request: async () => result, async dispose() {} })
-  assert.equal((await provider.solve({ isingMatrix: matrix })).task_name, result.task_name)
-})
-
-test('renewing a License uses the prepared environment without starting a solve worker', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  provider.runtime.resolvePython = async (_signal, options) => {
-    assert.equal(options.autoSetup, false)
-    return '/test/python'
-  }
-  provider.runtime.runChecked = async (argv) => {
-    assert.equal(argv[2], '--configure-license')
-    return JSON.stringify({ python_executable: '/test/python', python_version: '3.10.22', kaiwu_version: '1.4.3' })
-  }
-  assert.equal((await provider.configureLicense()).python_executable, '/test/python')
-  assert.equal(provider.clients.size, 0)
-})
-
-test('solving is available after cancelled License configuration', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async () => { throw new Error('Authorization cancelled') }
-  await assert.rejects(provider.configureLicense(), /Authorization cancelled/)
-  provider.workerClient = async () => ({ request: async () => result, async dispose() {} })
-  assert.equal((await provider.solve({ isingMatrix: matrix })).task_name, result.task_name)
-})
-
-test('Kaiwu runtime preparation does not resolve credentials or start a solver', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  ctx.provide('subprocess', {})
-  ctx.provide('credentials', { resolve() { throw new Error('No credential reads allowed') } })
-  const provider = new KaiwuProvider(ctx)
-  provider.checkRuntime = async () => ({ environment_status: 'missing', license_status: 'not_checked' })
-  provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async (argv, options) => {
-    assert.equal(argv[0], '/test/python')
-    assert.equal(argv[1], fileURLToPath(new URL('../python/qboson_ising_worker/worker.py', import.meta.url)))
-    assert.equal(argv[2], '--authorize')
-    assert.deepEqual(options.env, { PYTHONUTF8: '1' })
-    return JSON.stringify({ python_executable: '/test/python', python_version: '3.10.21', kaiwu_version: '1.4.1' })
-  }
-  const info = await provider.prepareRuntime(new AbortController().signal)
-  assert.equal(info.python_executable, '/test/python')
-  assert.equal(info.kaiwu_version, '1.4.1')
-  assert.equal(provider.clients.size, 0)
-})
-
-test('runtime preparation fails before returning an interpreter when authorization is cancelled', async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  const provider = new KaiwuProvider(ctx)
-  provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'missing' })
-  provider.runtime.resolvePython = async () => '/test/python'
-  provider.runtime.runChecked = async () => { throw new Error('Authorization cancelled') }
-  await assert.rejects(provider.prepareRuntime(), /Authorization cancelled/)
-  assert.equal(provider.clients.size, 0)
 })
 
 test('all tools present informative pending-state cards while calls run', async (t) => {
   const state = await setup(t)
   const calls = {
-    check_kaiwu_runtime: {},
     prepare_kaiwu_runtime: {},
-    configure_kaiwu_license: {},
     solve_ising: { ising_matrix: matrix },
     solve_ising_file: { matrix_path: state.matrixPath, result_path: state.resultPath },
   }
@@ -602,4 +450,30 @@ test('SDK build → DSH file tool with fixture solver → SDK business decode', 
   assert.equal(report.objective, 2)
   assert.equal(report.feasible, true)
   assert.equal(report.task_name, 'test_fixture_not_hardware')
+})
+
+
+test('both solve tools forward the selected MCP interpreter', async (t) => {
+  const state = await setup(t)
+  const interpreter = join(state.directory, 'chosen-python')
+  for (const [name, args] of [
+    ['solve_ising', { ising_matrix: matrix }],
+    ['solve_ising_file', { matrix_path: state.matrixPath, result_path: state.resultPath }],
+  ]) {
+    const outcome = await state.invoke(name, { ...args, python_executable: interpreter })
+    assert.equal(outcome.isError, false)
+    assert.equal(state.calls.at(-1).request.pythonExecutable, interpreter)
+  }
+})
+
+
+test('runtime inspection retains the concrete failure reason', async (t) => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const provider = new KaiwuProvider(ctx)
+  provider.runtime.runChecked = async () => { throw new Error('fixture: Kaiwu CIM import failed') }
+  const status = await provider.checkRuntime(undefined, '/fixture/python')
+  assert.equal(status.environment_status, 'invalid')
+  assert.equal(status.license_status, 'not_checked')
+  assert.match(status.message, /fixture: Kaiwu CIM import failed/)
 })

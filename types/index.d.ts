@@ -2,6 +2,7 @@ import { Service, type Context } from '@deepseek-ai/cordis'
 
 export interface IsingSolveRequest {
   isingMatrix: number[][]
+  pythonExecutable?: string
 }
 
 export interface IsingSolution {
@@ -16,11 +17,10 @@ export interface IsingSolveResult {
   task_name: string
 }
 
-export interface KaiwuRuntimeInfo {
-  python_executable: string
-  python_version: string
-  kaiwu_version: string
-  runtime_dir: string
+export interface KaiwuMcpInfo {
+  mcp_ready: boolean
+  server_name: string
+  default_environment: string
 }
 
 export interface KaiwuRuntimeStatus {
@@ -42,11 +42,9 @@ export class IsingSolverError extends Error {
 export class IsingSolverService extends Service {
   constructor(ctx: Context)
   /** Optional environment capability supplied by the Kaiwu provider. */
-  prepareRuntime?(signal?: AbortSignal): Promise<KaiwuRuntimeInfo>
-  checkRuntime?(signal?: AbortSignal): Promise<KaiwuRuntimeStatus>
-  /** Open License configuration to renew authorization or switch accounts. */
-  configureLicense?(signal?: AbortSignal): Promise<KaiwuRuntimeInfo>
-  solve(request: IsingSolveRequest, signal?: AbortSignal): Promise<IsingSolveResult>
+  prepareRuntime?(signal?: AbortSignal, onProgress?: (stage: string) => void): Promise<KaiwuMcpInfo>
+  checkRuntime?(signal?: AbortSignal, pythonExecutable?: string): Promise<KaiwuRuntimeStatus>
+  solve(request: IsingSolveRequest, signal?: AbortSignal, onProgress?: (stage: string) => void): Promise<IsingSolveResult>
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -69,9 +67,9 @@ export class ManagedKaiwuRuntime {
   constructor(ctx: Context, config?: ManagedKaiwuRuntimeConfig)
   readonly root: string
   readonly managedPython: string
-  resolvePython(signal?: AbortSignal, options?: { autoSetup?: boolean }): Promise<string>
+  resolvePython(signal?: AbortSignal, options?: { autoSetup?: boolean; onProgress?: (stage: string) => void }): Promise<string>
   inspectEnvironment(): Promise<Pick<KaiwuRuntimeStatus, 'environment_status' | 'python_executable'>>
-  ensureSetup(signal?: AbortSignal): Promise<void>
+  ensureSetup(signal?: AbortSignal, onProgress?: (stage: string) => void): Promise<void>
 }
 
 export function defaultRuntimeRoot(env?: Record<string, string | undefined>): string

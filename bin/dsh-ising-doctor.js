@@ -22,7 +22,7 @@ console.log(`Python: ${python ?? 'not provisioned yet (first solve will provisio
 
 if (!python) {
   if (process.argv.includes('--license')) {
-    console.error('Prepare the managed runtime through prepare_kaiwu_runtime in DSH, or set QBOSON_ISING_PYTHON to a compatible Python 3.10 interpreter.')
+    console.error('Use the Kaiwu MCP environment tools in DSH to prepare a Kaiwu environment, or set QBOSON_ISING_PYTHON to a compatible Python 3.10 interpreter.')
     process.exitCode = 1
   } else {
     console.log('Runtime status: pending automatic first-use setup')

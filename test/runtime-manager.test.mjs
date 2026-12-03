@@ -266,3 +266,19 @@ test('a Python version change recreates the managed environment', async (t) => {
   assert.equal(await readFile(runtime.managedPython, 'utf8'), 'updated interpreter')
   assert.equal(JSON.parse(await readFile(path.join(root, 'runtime.json'), 'utf8')).python, runtimeInternals.PYTHON_VERSION)
 })
+
+
+test('invalid runtime metadata is reported before the existing environment is changed', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'qboson-invalid-metadata-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const runtime = new ManagedKaiwuRuntime({}, { runtimeDir: root })
+  const marker = path.join(root, 'venv', 'license-marker')
+  await mkdir(path.dirname(marker), { recursive: true })
+  await writeFile(marker, 'existing-authorization-fixture')
+  await writeFile(path.join(root, 'runtime.json'), '{')
+  runtime.selectManager = async () => ({ kind: 'uv', executable: 'fixture-uv' })
+  runtime.runChecked = async () => { assert.fail('No environment command should run') }
+  await assert.rejects(runtime.runtimeMetadataMatches(), SyntaxError)
+  await assert.rejects(runtime.setup(), SyntaxError)
+  assert.equal(await readFile(marker, 'utf8'), 'existing-authorization-fixture')
+})

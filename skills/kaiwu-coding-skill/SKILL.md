@@ -158,11 +158,12 @@ Community 不能假定具有本地经典求解器。
 
 ## 运行与真机求解
 
-- 调用 `prepare_kaiwu_runtime({})` 获取 `python_executable` 和实际 `kaiwu_version`，通过 DSH Shell 使用该解释器执行建模与解码脚本。PowerShell 使用 `& "<python_executable>" "<script.py>" ...`。
-- SDK 参考资料中的 `CIMOptimizer` 示例用于说明底层接口，DSH 中的真机执行入口为上述插件工具。本地经典求解按用户指定的后端和已有授权执行。
+- 调用 `prepare_kaiwu_runtime({})` 准备授权 MCP。调用 `mcp__kaiwu__auth_status` 检查目标环境，按返回的 `next` 选择已有环境或用 `mcp__kaiwu__create_python_environment` 创建环境并安装 SDK；插件返回的 `default_environment` 可作为创建路径。需要授权时调用 `mcp__kaiwu__authenticate`，由用户在浏览器中登录，再调用 `mcp__kaiwu__auth_status({"wait_seconds":60})` 等待结果。
+- 状态为 `ok` 或 `authorized` 后，通过 DSH Shell 使用返回的 `environment.python` 执行建模与解码脚本，按实际 SDK 版本选择 API。PowerShell 使用 `& "<Python 绝对路径>" "<script.py>" ...`。
+- DSH 真机求解通过 `solve_ising_file` 或 `solve_ising` 执行，使用 Python 3.10 / Kaiwu 1.4.3 环境。SDK 参考资料中的 `CIMOptimizer` 示例提供底层接口用法。本地经典求解按用户指定的后端和已有授权执行。
 - 真机任务名由插件统一生成，以求解工具返回的 `task_name` 为准。
 - 将矩阵保存为 UTF-8 JSON，格式为二维数组或 `{"ising_matrix": [...]}`，使用有限数值的非空方阵。提交前核对目标设备的维度与系数精度，保存业务输入、变量索引、常数、转换 offset、参考自旋和精度还原信息。
-- 调用 `solve_ising_file({"matrix_path":"<矩阵文件绝对路径>","result_path":"<结果文件绝对路径>"})`。输出目录需已存在，结果文件需尚不存在。小矩阵也可调用 `solve_ising({"ising_matrix": [...]})`，每次求解选择一个入口提交。
+- 调用 `solve_ising_file({"matrix_path":"<矩阵文件绝对路径>","result_path":"<结果文件绝对路径>","python_executable":"<environment.python>"})`。输出目录需已存在，结果文件需尚不存在。小矩阵也可调用 `solve_ising`，传入 `ising_matrix` 与同一 `python_executable`，每次求解选择一个入口提交。
 - 文件工具保存全部原始自旋、Hamiltonian、耗时、任务名和矩阵 SHA-256。`saved=false` 时用写文件工具保存返回的 `raw_result_json`，随后解码该结果。
 - 超时、取消或网络错误后，保留 checkpoint 和日志并核对平台任务状态；本地调用结束时云端仍可能运行，云端续查和取消通过平台处理，状态不明时暂停重复提交。
 - 文件工具返回求解摘要，完整候选保存在 `result_path` 指定的文件中。读取该文件，使用同一解释器运行解码脚本，根据真实候选还原决策、重算原约束和业务目标，保存业务结果与复现命令。[带权顶点覆盖示例](../../examples/kaiwu-workflow.py) 提供 `build <任务目录>` 和 `decode <任务目录>` 两个入口。

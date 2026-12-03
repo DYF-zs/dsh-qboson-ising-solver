@@ -59,16 +59,16 @@ wheel 元数据直接从压缩包读取，无需解包后注入环境。
 默认训练检查使用 4 个可见单元 + 3 个隐藏单元，在 CPU 上运行 3 步；不调用云端 CIM。
 任务已有可运行程序时，直接验证该程序，无需再执行额外的通用训练检查。
 只验证安装时用 `--imports-only`。任务提供兼容本地采样器时直接复用，授权需求由采样器决定；
-SDK SA 与验证脚本的本地训练检查使用 KPP 解释器中的 License。在 DSH 中，通过 KPP 解释器运行[授权入口](../../../python/qboson_ising_worker/worker.py)的 `--configure-license` 模式，在窗口中填写用户 ID 和 SDK Code，随后使用同一解释器运行验证脚本。验证脚本也支持从用户设置的 `KAIWU_USER_ID`、`KAIWU_SDK_CODE` 环境变量初始化 SDK。
+SDK SA 与验证脚本的本地训练检查使用 KPP 解释器中的 License。在 DSH 中，调用 `prepare_kaiwu_runtime` 准备授权 MCP，向 `mcp__kaiwu__auth_status` 传入 KPP 解释器的 `environment`；需要授权时通过 `mcp__kaiwu__authenticate` 完成浏览器登录，并用 `auth_status` 等待授权结果。随后使用返回的 `environment.python` 运行验证脚本。验证脚本也支持从用户设置的 `KAIWU_USER_ID`、`KAIWU_SDK_CODE` 环境变量初始化 SDK。
 
-SPQC 真机采样调用 `prepare_kaiwu_runtime` 准备插件的矩阵求解环境，并通过 `solve_ising_file` 提交。云端授权由插件管理；KPP 解释器运行模型、精度处理与解码。两个解释器各自检查其实际使用的 SDK 授权。
+SPQC 真机采样通过 `solve_ising_file` 提交，使用 `python_executable` 指定经 MCP 检查并授权的 Python 3.10 / Kaiwu 1.4.3 求解解释器；KPP 解释器运行模型、精度处理与解码。分别检查实际使用的 SDK 授权。
 
 如果没有兼容 wheel、依赖解析失败、或用户要求必须共用一个与 KPP 冲突的固定环境，
 从版本、wheel 元数据及安装计划确定冲突后，保存记录并结束；不解包注入 `PYTHONPATH`
 或用 `--target` 绕开依赖继续导入。检查日志与临时文件同样只能写入任务允许的目录；
 保存 pip 输出时用项目内如 `./环境检查.log`，不要重定向到 `/tmp` 或其他目录。
 不要跳过依赖检查或循环重装。所选 SDK 求解器授权缺失时仍可完成安装与导入检查，
-明确标注该求解器未验证；使用它时通过对应解释器的授权窗口完成初始化。KPP/RBM 检查通过不代表特定 QVAE、
+明确标注该求解器未验证；使用它时通过 Kaiwu MCP 对对应解释器完成授权。KPP/RBM 检查通过不代表特定 QVAE、
 QDiffusion 架构或云端 CIM 已验证，后续按实际任务测试。
 
 ## 范围与公共模型

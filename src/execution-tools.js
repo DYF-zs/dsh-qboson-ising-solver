@@ -3,84 +3,30 @@ import { dirname, isAbsolute } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { parseIsingMatrixFile } from './matrix.js'
 import { IsingSolverError, errorMessage } from './errors.js'
+import { runtimeProgressHint, withRuntimeProgress } from './runtime-progress.js'
 
 const render = (_args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
-
-/** Pending-call card shown in the UI while a tool call is running. */
-function pendingView(title, kind, text) {
-  return {
-    card: 'generic',
-    title,
-    kind,
-    content: [{ type: 'text', text }],
-  }
-}
-
-const runtimeOutput = {
-  schema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      python_executable: { type: 'string', required: true },
-      python_version: { type: 'string', required: true },
-      kaiwu_version: { type: 'string', required: true },
-      runtime_dir: { type: 'string', required: true },
-    },
-  },
-  render,
-}
-
-/** Inspect the environment and License before selecting an operation. */
-export function registerCheckTool(ctx) {
-  ctx.tools.register(defineTool({
-    name: 'check_kaiwu_runtime',
-    description: 'Inspect the plugin Python/Kaiwu environment and License. Returns environment_status (ready, missing, invalid), license_status (valid, missing, invalid, not_checked), paths and available versions. Checks existing files and SDK authorization without installing dependencies, opening a window or submitting a solver task. Use prepare_kaiwu_runtime when the environment is missing or invalid; use configure_kaiwu_license when the environment is ready and authorization is needed.',
-    parameters: {},
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          environment_status: { type: 'string', enum: ['ready', 'missing', 'invalid'], required: true },
-          license_status: { type: 'string', enum: ['valid', 'missing', 'invalid', 'not_checked'], required: true },
-          runtime_dir: { type: 'string', required: true },
-          python_executable: { type: 'string' },
-          python_version: { type: 'string' },
-          kaiwu_version: { type: 'string' },
-          message: { type: 'string' },
-        },
-      },
-      render,
-    },
-    presentCall: () => pendingView('检查 Kaiwu 运行环境与授权状态', 'read',
-      '只读取现有环境与 License 状态，不安装依赖、不打开窗口，通常几秒内完成。'),
-    execute: (_args, exec) => ctx.isingSolver.checkRuntime(exec.signal),
-  }))
-}
-
-/** Open License configuration for the prepared Kaiwu environment. */
-export function registerLicenseTool(ctx) {
-  ctx.tools.register(defineTool({
-    name: 'configure_kaiwu_license',
-    description: 'Open the local QBoson authorization window to renew the Kaiwu License or switch accounts in the prepared plugin environment. Always opens the window, including when the current License is valid. The user enters the user ID and SDK Code in the window. Requires an existing compatible environment; use prepare_kaiwu_runtime if it has not been prepared. Returns interpreter facts after successful authorization. Does not install dependencies or submit a solver task.',
-    parameters: {},
-    output: runtimeOutput,
-    presentCall: () => pendingView('打开 QBoson 授权窗口', 'execute',
-      '即将打开本地授权窗口：请在窗口中填写用户 ID 和 SDK Code，点击「授权」。授权成功后窗口自动关闭，期间请勿关闭应用。'),
-    execute: (_args, exec) => ctx.isingSolver.configureLicense(exec.signal),
-  }))
-}
 
 /** Register the Kaiwu provider's optional environment capability. */
 export function registerRuntimeTool(ctx) {
   ctx.tools.register(defineTool({
     name: 'prepare_kaiwu_runtime',
-    description: 'Prepare or reuse the plugin Python 3.10/Kaiwu environment and verify its License for local or hardware solving. May download dependencies on first use and open a local authorization window when the License is missing or invalid. Returns the absolute interpreter path and installed versions after authorization succeeds. Does not submit a solver task. Run generated scripts with this interpreter through the normal DSH shell tool.',
+    description: 'Prepare the local Kaiwu authorization MCP service and register its environment and browser-authorization tools. After this returns mcp_ready, call mcp__kaiwu__auth_status, select or create an environment, and authenticate if required. Use environment.python from the MCP for scripts and pass it as python_executable to solver tools. Hardware solver tools use Python 3.10 with Kaiwu 1.4.3; KPP training follows its own SDK requirements. Before invoking, briefly tell the user that first-time setup may download Python and dependencies and take several minutes, and that live stages and elapsed time are shown in the session Background jobs panel.',
     parameters: {},
-    output: runtimeOutput,
-    presentCall: () => pendingView('准备 Kaiwu 运行环境（Python 3.10）', 'execute',
-      '首次使用会下载并安装 Python 3.10 与 Kaiwu SDK 依赖，可能需要几分钟，请保持联网；之后会校验授权，必要时弹出授权窗口。已就绪的环境会立即返回。'),
-    execute: (_args, exec) => ctx.isingSolver.prepareRuntime(exec.signal),
+    output: { schema: { type: 'object', additionalProperties: false, properties: {
+      mcp_ready: { type: 'boolean', required: true }, server_name: { type: 'string', required: true }, default_environment: { type: 'string', required: true },
+    } }, render },
+    presentCall: () => ({
+      card: 'generic',
+      title: '准备 Kaiwu 授权服务',
+      kind: 'execute',
+      content: [{
+        type: 'text',
+        text: '正在准备玻色量子授权服务。首次使用需要下载 Python 和依赖，可能需要数分钟，请保持联网；完成后将提供环境检查与浏览器授权工具。' + runtimeProgressHint(ctx),
+      }],
+    }),
+    execute: (_args, exec) => withRuntimeProgress(ctx, exec, '准备玻色量子授权服务',
+      (signal, onProgress) => ctx.isingSolver.prepareRuntime(signal, onProgress)),
   }))
 }
 
@@ -90,6 +36,7 @@ export function registerFileTool(ctx) {
     name: 'solve_ising_file',
     description: 'Solve an already-modeled Ising matrix from a UTF-8 CSV or JSON file with QBoson SPQC. CSV contains comma-separated numeric rows without headers or row indexes; JSON contains a 2D array or {"ising_matrix": [...]}. Prefer this tool for existing files or large matrices. Saves all raw solutions as JSON and returns a compact summary. Use absolute paths and an existing output directory. If saved=false, preserve raw_result_json; the completed task must not be resubmitted.',
     parameters: {
+      python_executable: { type: 'string', description: 'Absolute interpreter path returned as environment.python by Kaiwu MCP. Omit to use the plugin default environment.' },
       matrix_path: { type: 'string', required: true, description: 'Absolute path to a CSV or JSON file containing the Ising matrix.' },
       result_path: { type: 'string', required: true, description: 'Absolute path for a new raw-result JSON file. Existing files are rejected before submission.' },
     },
@@ -119,47 +66,51 @@ export function registerFileTool(ctx) {
       rawInput: `矩阵: ${args.matrix_path}\n结果: ${args.result_path}`,
       content: [{
         type: 'text',
-        text: '将读取矩阵文件、提交真机并保存全部候选解，耗时取决于云端排队、计算和结果回传。首次使用会先自动准备 Python 3.10 / Kaiwu 运行环境，必要时弹出授权窗口。',
+        text: '将读取矩阵文件、提交真机并保存全部候选解，耗时取决于云端排队、计算和结果回传。首次使用会先准备运行环境，授权通过 Kaiwu MCP 完成。' + runtimeProgressHint(ctx),
       }],
     }),
     async execute(args, exec) {
-      if (!isAbsolute(args.matrix_path) || !isAbsolute(args.result_path)) {
-        throw new IsingSolverError('INVALID_PATH', 'matrix_path and result_path must be absolute paths')
-      }
-      const sandboxPolicy = ctx.get('sandboxPolicy')?.resolve(exec.agent ? { session: exec.agent.session } : {})
-      const input = await ctx.fs.resolve(args.matrix_path, { signal: exec.signal })
-      const output = await ctx.fs.resolve(args.result_path, { signal: exec.signal })
-      if (await ctx.fs.stat(output, exec.signal)) {
-        throw new IsingSolverError('RESULT_FILE_EXISTS', 'Choose a new result_path; the existing file will not be overwritten')
-      }
-      const parent = await ctx.fs.resolve(dirname(args.result_path), { signal: exec.signal })
-      if ((await ctx.fs.stat(parent, exec.signal))?.type !== 'directory') {
-        throw new IsingSolverError('INVALID_PATH', 'Create the result directory before submitting a hardware task')
-      }
-      const text = await ctx.fs.readText(input, exec.signal)
-      const matrix = parseIsingMatrixFile(text, args.matrix_path)
-      const matrixSha256 = createHash('sha256').update(JSON.stringify(matrix)).digest('hex')
-      const result = await ctx.isingSolver.solve({ isingMatrix: matrix }, exec.signal)
-      const rawResultJson = JSON.stringify({ ...result, matrix_sha256: matrixSha256 }, null, 2) + '\n'
-      const summary = {
-        dimension: result.dimension,
-        solution_count: result.solutions.length,
-        best_hamiltonian: result.solutions[0].hamiltonian,
-        solver_time_us: result.solver_time_us,
-        task_name: result.task_name,
-        matrix_sha256: matrixSha256,
-        result_path: args.result_path,
-        saved: true,
-      }
-      try {
-        await ctx.fs.writeText(output, rawResultJson, { kind: 'createIfAbsent' }, exec.signal, sandboxPolicy)
-      } catch (error) {
-        // A completed hardware task must remain recoverable without resubmission.
-        summary.saved = false
-        summary.save_error = errorMessage(error)
-        summary.raw_result_json = rawResultJson
-      }
-      return summary
+      return withRuntimeProgress(ctx, exec, 'QBoson 文件求解', async (signal, onProgress) => {
+        onProgress?.('读取并检查矩阵文件')
+        if (!isAbsolute(args.matrix_path) || !isAbsolute(args.result_path)) {
+          throw new IsingSolverError('INVALID_PATH', 'matrix_path and result_path must be absolute paths')
+        }
+        const sandboxPolicy = ctx.get('sandboxPolicy')?.resolve(exec.agent ? { session: exec.agent.session } : {})
+        const input = await ctx.fs.resolve(args.matrix_path, { signal })
+        const output = await ctx.fs.resolve(args.result_path, { signal })
+        if (await ctx.fs.stat(output, signal)) {
+          throw new IsingSolverError('RESULT_FILE_EXISTS', 'Choose a new result_path; the existing file will not be overwritten')
+        }
+        const parent = await ctx.fs.resolve(dirname(args.result_path), { signal })
+        if ((await ctx.fs.stat(parent, signal))?.type !== 'directory') {
+          throw new IsingSolverError('INVALID_PATH', 'Create the result directory before submitting a hardware task')
+        }
+        const text = await ctx.fs.readText(input, signal)
+        const matrix = parseIsingMatrixFile(text, args.matrix_path)
+        const matrixSha256 = createHash('sha256').update(JSON.stringify(matrix)).digest('hex')
+        const result = await ctx.isingSolver.solve({ isingMatrix: matrix, pythonExecutable: args.python_executable }, signal, onProgress)
+        const rawResultJson = JSON.stringify({ ...result, matrix_sha256: matrixSha256 }, null, 2) + '\n'
+        const summary = {
+          dimension: result.dimension,
+          solution_count: result.solutions.length,
+          best_hamiltonian: result.solutions[0].hamiltonian,
+          solver_time_us: result.solver_time_us,
+          task_name: result.task_name,
+          matrix_sha256: matrixSha256,
+          result_path: args.result_path,
+          saved: true,
+        }
+        try {
+          onProgress?.('保存完整求解结果')
+          await ctx.fs.writeText(output, rawResultJson, { kind: 'createIfAbsent' }, signal, sandboxPolicy)
+        } catch (error) {
+          // A completed hardware task must remain recoverable without resubmission.
+          summary.saved = false
+          summary.save_error = errorMessage(error)
+          summary.raw_result_json = rawResultJson
+        }
+        return summary
+      })
     },
   }))
 }

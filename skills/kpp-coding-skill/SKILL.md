@@ -57,7 +57,7 @@ BM 与 RBM 的不同训练结构见 [模型范式](references/examples.md)，只
    已有本次检查结果时直接复用，随后进入任务，不额外扫描环境或试跑通用训练。
 2. 缺包时才检查安装计划并安装；依赖冲突、离线包、Python 版本或 wheel 支持有问题时，
    按 [安装说明](references/kaiwu_pytorch_plugin.md) 处理，依据实际元数据选择兼容环境。
-3. 复用任务提供的兼容本地采样器。SDK SA 使用 KPP 环境中的 License，缺少有效授权时打开玻色量子授权窗口；SPQC 真机采样通过插件工具检查授权。授权与运行环境见安装说明。
+3. 复用任务提供的兼容本地采样器。SDK SA 使用 KPP 环境中的 License，缺少有效授权时通过 Kaiwu MCP 完成浏览器授权；SPQC 真机采样通过插件工具检查授权。授权与运行环境见安装说明。
 4. 用实际任务程序验证所选模型；没有任务程序且需要检查 SDK 采样训练时，才运行验证脚本默认模式。
    `KPP_IMPORT_OK` 只证明导入；`KPP_TRAIN_OK` 只证明脚本覆盖的小规模训练。
 
@@ -144,12 +144,12 @@ API 不确定时定位当前 `kaiwu.torch_plugin.__file__`，查实际签名和�
 
 ## 运行与真机求解
 
-通过 DSH Shell 使用 KPP 项目的解释器执行安装、验证与训练脚本，环境选择遵循[安装说明](references/kaiwu_pytorch_plugin.md)。插件的 `prepare_kaiwu_runtime`、`check_kaiwu_runtime` 和 `configure_kaiwu_license` 管理 Kaiwu 1.4.3 矩阵求解环境；KPP 0.3.0 使用兼容 Kaiwu 1.3.1 的独立环境。
+通过 DSH Shell 使用 KPP 项目的解释器执行安装、验证与训练脚本，环境选择遵循[安装说明](references/kaiwu_pytorch_plugin.md)。KPP 0.3.0 使用兼容 Kaiwu 1.3.1 的环境。
 
-KPP 环境需要 SDK 授权时，使用该环境的解释器运行[授权脚本](../../python/qboson_ising_worker/worker.py)，参数为 `--configure-license`，在玻色量子窗口中填写用户 ID 和 SDK Code。PowerShell 调用形式为 `& "<KPP Python 绝对路径>" "<授权脚本绝对路径>" --configure-license`。随后使用同一解释器执行验证和训练。
+调用 `prepare_kaiwu_runtime({})` 准备授权 MCP，再调用 `mcp__kaiwu__auth_status({"environment":"<KPP Python 绝对路径>"})` 检查 KPP 环境。需要授权时，调用 `mcp__kaiwu__authenticate` 并传入同一 `environment`，由用户在浏览器中登录，再调用 `mcp__kaiwu__auth_status({"environment":"<KPP Python 绝对路径>","wait_seconds":60})` 等待结果。状态为 `ok` 或 `authorized` 后，使用返回的 `environment.python` 执行验证和训练。
 
 真机任务名由插件统一生成，以求解工具返回的 `task_name` 为准。
 
-真机采样时，AI 根据任务生成矩阵导出与候选读取代码，将完成精度处理的 Ising 矩阵交给 `solve_ising_file` 或 `solve_ising`。脚本保存模型变量和精度还原信息，将返回的原始自旋还原到 KPP 的采样契约，再继续训练。训练状态的保存与恢复按任务组织。
+真机采样时，AI 根据任务生成矩阵导出与候选读取代码，将完成精度处理的 Ising 矩阵交给 `solve_ising_file` 或 `solve_ising`，通过 `python_executable` 指定已授权的 Python 3.10 / Kaiwu 1.4.3 求解解释器。KPP 解释器运行训练、精度处理与解码。脚本保存模型变量和精度还原信息，将返回的原始自旋还原到 KPP 的采样契约，再继续训练。训练状态的保存与恢复按任务组织。
 
 `saved=false` 时保存 `raw_result_json` 再继续；超时或取消时保留训练状态并核对平台任务状态。

@@ -1,5 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { registerCheckTool, registerFileTool, registerLicenseTool, registerRuntimeTool } from './execution-tools.js'
+import { registerFileTool, registerRuntimeTool } from './execution-tools.js'
+import { runtimeProgressHint, withRuntimeProgress } from './runtime-progress.js'
 
 export const name = 'qboson-ising-tools'
 export const inject = ['tools', 'isingSolver']
@@ -12,6 +13,7 @@ export function apply(ctx) {
       'Use this tool after problem modeling has produced the final Ising Matrix. ' +
       'Solver capacity follows the active Kaiwu SDK, license, project, and SPQC constraints.',
     parameters: {
+      python_executable: { type: 'string', description: 'Absolute interpreter path returned as environment.python by Kaiwu MCP. Omit to use the plugin default environment.' },
       ising_matrix: {
         type: 'array',
         required: true,
@@ -59,16 +61,15 @@ export function apply(ctx) {
       kind: 'execute',
       content: [{
         type: 'text',
-        text: '将提交真机并等待候选结果，耗时取决于云端排队、计算和结果回传。首次使用会先自动准备 Python 3.10 / Kaiwu 运行环境，必要时弹出授权窗口。',
+        text: '将提交真机并等待候选结果，耗时取决于云端排队、计算和结果回传。首次使用会先准备运行环境，授权通过 Kaiwu MCP 完成。' + runtimeProgressHint(ctx),
       }],
     }),
     async execute(args, exec) {
-      return ctx.isingSolver.solve({ isingMatrix: args.ising_matrix }, exec.signal)
+      return withRuntimeProgress(ctx, exec, 'QBoson 真机求解',
+        (signal, onProgress) => ctx.isingSolver.solve({ isingMatrix: args.ising_matrix, pythonExecutable: args.python_executable }, signal, onProgress))
     },
   }))
 
   if (typeof ctx.isingSolver.prepareRuntime === 'function') registerRuntimeTool(ctx)
-  if (typeof ctx.isingSolver.configureLicense === 'function') registerLicenseTool(ctx)
-  if (typeof ctx.isingSolver.checkRuntime === 'function') registerCheckTool(ctx)
   ctx.inject(['fs'], registerFileTool)
 }

@@ -12,7 +12,7 @@ import traceback
 import uuid
 from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from license_dialog import ensure_authorized, license_available, license_path
+from license_status import license_available, license_path
 
 _LOGGER = logging.getLogger("qboson_ising_worker")
 
@@ -155,27 +155,6 @@ def _normalize_solver_result(solutions: Any, hamiltonians: Any, dimension: int) 
     return normalized
 
 
-def _authorize_kaiwu(kw, configure: bool = False) -> None:
-    try:
-        authorized = ensure_authorized(kw, force=configure)
-    except Exception as exc:
-        raise WorkerError("LICENSE_ERROR", "无法打开玻色量子授权窗口，请检查图形界面是否可用。") from exc
-    if not authorized:
-        raise WorkerError("LICENSE_CONFIG_MISSING", "玻色量子授权已取消。")
-
-
-def _prepare_runtime(configure_license: bool = False) -> dict[str, Any]:
-    _require_python_310()
-    import kaiwu as kw
-    from importlib.metadata import version
-    _authorize_kaiwu(kw, configure=configure_license)
-    return {
-        "python_executable": sys.executable,
-        "python_version": sys.version.split()[0],
-        "kaiwu_version": version("kaiwu"),
-    }
-
-
 class KaiwuRuntime:
     def __init__(self) -> None:
         _require_python_310()
@@ -195,7 +174,7 @@ class KaiwuRuntime:
         self.TaskMode = TaskMode
 
         if not license_available(kw):
-            raise WorkerError("LICENSE_ERROR", "Kaiwu License 无效，请调用 prepare_kaiwu_runtime 完成授权。")
+            raise WorkerError("LICENSE_ERROR", "Kaiwu License 无效，请通过 Kaiwu MCP 的 auth_status / authenticate 完成授权，并使用同一解释器。")
 
         checkpoint_dir = Path(os.path.expanduser(os.getenv(
             "KAIWU_CHECKPOINT_DIR",
@@ -305,7 +284,7 @@ def _check_runtime() -> dict[str, Any]:
     if ready:
         result['license_status'] = ('valid' if report['license_valid'] else 'invalid') if report['license_present'] else 'missing'
     else:
-        result['message'] = '需要 Python 3.10 和可用的 Kaiwu SDK，请调用 prepare_kaiwu_runtime。'
+        result['message'] = '需要 Python 3.10 和可用的 Kaiwu CIM 接口，请通过 Kaiwu MCP 选择或创建 Kaiwu 1.4.3 求解环境。'
     return result
 
 
@@ -346,8 +325,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="QBoson Ising Solver Kaiwu worker")
     parser.add_argument("--doctor", action="store_true", help="print environment diagnostics and exit")
     parser.add_argument("--check-license", action="store_true", help="doctor: check the existing License without initializing it")
-    parser.add_argument("--authorize", action="store_true", help="prepare the SDK environment and authorize it for local or hardware solving")
-    parser.add_argument("--configure-license", action="store_true", help="open License configuration to renew authorization or switch accounts")
     parser.add_argument("--check-runtime", action="store_true", help="report environment and License status")
     args = parser.parse_args()
 
@@ -361,17 +338,6 @@ def main() -> int:
     if args.check_runtime:
         _write_json(_check_runtime())
         return 0
-
-    if args.authorize or args.configure_license:
-        try:
-            _write_json(_prepare_runtime(configure_license=args.configure_license))
-            return 0
-        except WorkerError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
-        except Exception:
-            print("Kaiwu 运行环境准备失败，请检查 SDK 安装。", file=sys.stderr)
-            return 1
 
     try:
         _configure_logging()

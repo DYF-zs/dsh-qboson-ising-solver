@@ -8,7 +8,7 @@ export const name = 'qboson-kaiwu-skill'
 export const inject = ['skills']
 
 const directories = ['kaiwu-coding-skill', 'kpp-coding-skill'].map(
-  (directory) => fileURLToPath(new URL(`../assets/${directory}/`, import.meta.url)),
+  (directory) => fileURLToPath(new URL(`../skills/${directory}/`, import.meta.url)),
 )
 
 async function readSkill(directory, signal) {

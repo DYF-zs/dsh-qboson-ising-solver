@@ -86,7 +86,7 @@ test('concurrent provider solves use separate processes and cancellation is isol
     '    result = {"dimension":2,"solutions":[{"spins":[1,-1],"hamiltonian":-2}],"solver_time_us":1,"task_name":tag}',
     '    print(json.dumps({"id":request["id"],"ok":True,"result":result}), flush=True)',
   ].join('\n'))
-  const provider = new KaiwuProvider(ctx, { workerPath, cwd: directory, graceMs: 500, timeoutMs: 10_000 })
+  const provider = new KaiwuProvider(ctx, { pythonExecutable: python, workerPath, cwd: directory, graceMs: 500, timeoutMs: 10_000 })
   provider.checkRuntime = async () => ({ environment_status: 'ready', license_status: 'valid', python_executable: python })
   const started = async (tag) => {
     for (let i = 0; i < 200; i++) {
@@ -105,12 +105,10 @@ test('concurrent provider solves use separate processes and cancellation is isol
   assert.notEqual(firstPid, secondPid)
   controller.abort(new Error('first solve cancelled'))
   await cancelled
-  assert.equal(provider.activeSolves, 1)
   assert.equal(provider.clients.size, 1)
   await writeFile(join(directory, 'release-2'), '')
   assert.equal((await second).task_name, '2')
   assert.equal(provider.clients.size, 0)
-  assert.equal(provider.activeSolves, 0)
   const third = provider.solve({ isingMatrix: [[0, 3], [3, 0]] })
   const disposed = assert.rejects(third, { code: 'PROVIDER_DISPOSED' })
   await started(3)
@@ -119,21 +117,6 @@ test('concurrent provider solves use separate processes and cancellation is isol
   assert.equal(provider.clients.size, 0)
 })
 
-test('runtime discovery uses the target DSH subprocess provider without credentials', options, async (t) => {
-  const ctx = new Context()
-  t.after(() => ctx.fiber.dispose())
-  new LocalSubprocessRuntime(ctx)
-  ctx.provide('credentials', { resolve() { throw new Error('Runtime discovery must not read credentials') } })
-  const provider = new KaiwuProvider(ctx, { pythonExecutable: python, workerPath: fileURLToPath(new URL('./fixtures/runtime-authorized.py', import.meta.url)) })
-  const info = await provider.prepareRuntime(new AbortController().signal)
-  assert.match(info.python_version, /^3\.10\./)
-  assert.ok(info.kaiwu_version)
-  assert.equal(provider.clients.size, 0)
-  const configured = await provider.configureLicense(new AbortController().signal)
-  assert.equal(configured.python_executable, info.python_executable)
-  assert.equal(configured.kaiwu_version, info.kaiwu_version)
-  assert.equal(provider.clients.size, 0)
-})
 
 async function sharedRuntime(t, config = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'dsh-ising-runtime-shared-'))
@@ -157,23 +140,6 @@ async function sharedRuntime(t, config = {}) {
   return { directory, provider, waitForFile }
 }
 
-test('concurrent provider solves share authorization and preserve uncancelled requests', options, async (t) => {
-  const { directory, provider, waitForFile } = await sharedRuntime(t)
-  const controller = new AbortController()
-  const first = provider.solve({ isingMatrix: [[0, 1], [1, 0]] }, controller.signal)
-  const cancelled = assert.rejects(first, /cancelled/)
-  const second = provider.solve({ isingMatrix: [[0, 2], [2, 0]] })
-  const third = provider.solve({ isingMatrix: [[0, 3], [3, 0]] })
-  await waitForFile('authorization-opened')
-  controller.abort(new Error('First caller cancelled'))
-  await cancelled
-  await writeFile(join(directory, 'authorization-release'), '')
-  const results = await Promise.all([second, third])
-  assert.notEqual(results[0].task_name, results[1].task_name)
-  assert.equal((await readFile(join(directory, 'authorization-opened'), 'utf8')).trim().split('\n').length, 1)
-  await assert.rejects(stat(join(directory, 'submitted-1')), { code: 'ENOENT' })
-  assert.equal(provider.clients.size, 0)
-})
 
 test('provider failures, timeouts and cancellation retain the worker task name', options, async (t) => {
   const { directory, provider, waitForFile } = await sharedRuntime(t, { timeoutMs: 2_000 })

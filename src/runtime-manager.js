@@ -22,7 +22,8 @@ async function exists(path) {
   try {
     await access(path, fsConstants.F_OK)
     return true
-  } catch {
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
     return false
   }
 }
@@ -76,14 +77,44 @@ function runtimeEnv(root, base = process.env) {
   }
 }
 
-async function collectProcess(handle) {
+async function collectProcess(handle, onProgress) {
   let stdout = ''
   let stderr = ''
+  const pending = { stdout: '', stderr: '' }
+  const actions = { Downloading: '正在下载', Downloaded: '下载完成', Collecting: '正在获取', Building: '正在构建', Built: '构建完成' }
+  const report = (chunk, stream) => {
+    if (!onProgress) return
+    const lines = (pending[stream] + chunk).split(/[\r\n]+/)
+    pending[stream] = lines.pop()
+    for (const line of lines) {
+      const text = line.trim()
+      if (/^Downloading and Extracting Packages/.test(text)) {
+        onProgress('正在下载并解压环境依赖')
+        continue
+      }
+      if (/^Collecting package metadata/.test(text)) {
+        onProgress('正在解析环境依赖')
+        continue
+      }
+      const packageMatch = /^(Downloading|Downloaded|Collecting|Building|Built)\s+(?:wheel for )?([\w.-]+)(?=\s|$)/.exec(text)
+      if (packageMatch) onProgress(`${actions[packageMatch[1]]}：${packageMatch[2]}`)
+      const installed = /^Installed (\d+) packages?\b/.exec(text)
+      if (installed) onProgress(`已安装 ${installed[1]} 个依赖`)
+    }
+  }
   handle.stdout?.setEncoding?.('utf8')
   handle.stderr?.setEncoding?.('utf8')
-  handle.stdout?.on?.('data', (chunk) => { stdout += chunk })
-  handle.stderr?.on?.('data', (chunk) => { stderr += chunk })
+  handle.stdout?.on?.('data', (chunk) => {
+    stdout += chunk
+    report(chunk, 'stdout')
+  })
+  handle.stderr?.on?.('data', (chunk) => {
+    stderr += chunk
+    report(chunk, 'stderr')
+  })
   const outcome = await handle.done
+  report('\n', 'stdout')
+  report('\n', 'stderr')
   return { outcome, stdout, stderr }
 }
 
@@ -107,7 +138,7 @@ export class ManagedKaiwuRuntime {
     this.setupPromise = undefined
   }
 
-  async resolvePython(signal, { autoSetup = this.autoSetup } = {}) {
+  async resolvePython(signal, { autoSetup = this.autoSetup, onProgress } = {}) {
     await mkdir(this.root, { recursive: true })
 
     if (this.explicitPython) {
@@ -132,7 +163,7 @@ export class ManagedKaiwuRuntime {
       )
     }
 
-    await this.ensureSetup(signal)
+    await this.ensureSetup(signal, onProgress)
     return this.managedPython
   }
 
@@ -149,18 +180,22 @@ export class ManagedKaiwuRuntime {
     return { environment_status: 'missing' }
   }
 
-  async runtimeMetadataMatches() {
+  async readMetadata() {
     try {
-      const value = JSON.parse(await readFile(join(this.root, 'runtime.json'), 'utf8'))
-      const matches = value?.schema === RUNTIME_SCHEMA
-        && value?.python === PYTHON_VERSION
-        && value?.kaiwu === this.kaiwuSpec
-        && value?.requirements === await this.requirementsFingerprint()
-      if (matches) this.managedPython = venvPythonPath(this.venvDir, platform(), value.manager)
-      return matches
-    } catch {
-      return false
+      return JSON.parse(await readFile(join(this.root, 'runtime.json'), 'utf8'))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
     }
+  }
+
+  async runtimeMetadataMatches() {
+    const value = await this.readMetadata()
+    const matches = value?.schema === RUNTIME_SCHEMA
+      && value.python === PYTHON_VERSION
+      && value.kaiwu === this.kaiwuSpec
+      && value.requirements === await this.requirementsFingerprint()
+    if (matches) this.managedPython = venvPythonPath(this.venvDir, platform(), value.manager)
+    return matches
   }
 
   async requirementsFingerprint() {
@@ -169,24 +204,25 @@ export class ManagedKaiwuRuntime {
       : undefined
   }
 
-  async ensureSetup(signal) {
+  async ensureSetup(signal, onProgress) {
     if (this.setupPromise) return this.setupPromise
-    this.setupPromise = this.setup(signal).finally(() => {
+    this.setupPromise = this.setup(signal, onProgress).finally(() => {
       this.setupPromise = undefined
     })
     return this.setupPromise
   }
 
-  async setup(signal) {
+  async setup(signal, onProgress) {
     if (signal?.aborted) throw signal.reason ?? new IsingSolverError('ABORTED', 'Runtime setup aborted')
 
     await mkdir(this.root, { recursive: true })
     console.error(`[dsh-qboson-ising-solver] Preparing private Python ${PYTHON_VERSION}/Kaiwu runtime...`)
 
-    const manager = await this.selectManager(signal)
+    onProgress?.('选择环境管理器')
+    const manager = await this.selectManager(signal, onProgress)
     const env = runtimeEnv(this.root)
     this.managedPython = venvPythonPath(this.venvDir, platform(), manager.kind)
-    const previous = await readFile(join(this.root, 'runtime.json'), 'utf8').then(JSON.parse).catch(() => undefined)
+    const previous = await this.readMetadata()
     let reuse = previous?.schema === RUNTIME_SCHEMA && previous.python === PYTHON_VERSION
       && previous.manager === manager.kind && await exists(this.managedPython)
       && (previous.kaiwu !== this.kaiwuSpec || previous.requirements !== await this.requirementsFingerprint())
@@ -204,14 +240,16 @@ export class ManagedKaiwuRuntime {
     if (!reuse) await rm(this.venvDir, { recursive: true, force: true })
 
     if (!reuse && manager.kind === 'conda') {
+      onProgress?.(`下载并创建 Python ${PYTHON_VERSION} 环境（conda）`)
       await this.runChecked(
         [manager.executable, 'create', '--yes', '--no-default-packages', '--prefix', this.venvDir, `python=${PYTHON_VERSION}`, 'pip'],
-        { env, signal, code: 'PYTHON_SETUP_FAILED' },
+        { env, signal, onProgress, code: 'PYTHON_SETUP_FAILED' },
       )
     } else if (!reuse) {
+      onProgress?.(`下载并创建 Python ${PYTHON_VERSION} 环境（uv）`)
       await this.runChecked(
         [manager.executable, 'venv', '--python', PYTHON_VERSION, this.venvDir],
-        { env, signal, code: 'PYTHON_SETUP_FAILED' },
+        { env, signal, onProgress, code: 'PYTHON_SETUP_FAILED' },
       )
     }
 
@@ -222,13 +260,14 @@ export class ManagedKaiwuRuntime {
       if (error.code !== 'ENOENT') throw error
     }) : undefined
     try {
+      onProgress?.(reuse ? '更新 Kaiwu SDK 及依赖' : '安装 Kaiwu SDK 及依赖')
       const argv = manager.kind === 'conda'
         ? [this.managedPython, '-m', 'pip', 'install', '--no-input', '--disable-pip-version-check',
           ...(this.kaiwuSpec === KAIWU_SPEC ? ['-r', REQUIREMENTS_PATH] : [this.kaiwuSpec])]
         : this.kaiwuSpec === KAIWU_SPEC
           ? [manager.executable, 'pip', 'sync', '--python', this.managedPython, REQUIREMENTS_PATH]
           : [manager.executable, 'pip', 'install', '--python', this.managedPython, this.kaiwuSpec]
-      await this.runChecked(argv, { env, signal, code: 'KAIWU_INSTALL_FAILED' })
+      await this.runChecked(argv, { env, signal, onProgress, code: 'KAIWU_INSTALL_FAILED' })
     } finally {
       if (license) {
         // Preserve the SDK License across package replacement and failed installs.
@@ -237,6 +276,7 @@ export class ManagedKaiwuRuntime {
       }
     }
 
+    onProgress?.('验证 Python 与 Kaiwu SDK')
     await this.assertCompatiblePython(this.managedPython, signal, true)
 
     await writeFile(join(this.root, 'runtime.json'), `${JSON.stringify({
@@ -250,12 +290,12 @@ export class ManagedKaiwuRuntime {
     console.error(`[dsh-qboson-ising-solver] Runtime ready: ${this.managedPython}`)
   }
 
-  async selectManager(signal) {
+  async selectManager(signal, onProgress) {
     const uv = await this.findUv(signal)
     if (uv) return { kind: 'uv', executable: uv }
     const conda = await this.findConda(signal)
     if (conda) return { kind: 'conda', executable: conda }
-    return { kind: 'uv', executable: await this.ensureUv(signal) }
+    return { kind: 'uv', executable: await this.ensureUv(signal, onProgress) }
   }
 
   async findUv(signal) {
@@ -302,7 +342,7 @@ export class ManagedKaiwuRuntime {
     }
   }
 
-  async ensureUv(signal) {
+  async ensureUv(signal, onProgress) {
     await mkdir(this.bootstrapDir, { recursive: true })
     await mkdir(this.uvDir, { recursive: true })
 
@@ -315,6 +355,7 @@ export class ManagedKaiwuRuntime {
     }
 
     const url = installerUrl(currentPlatform)
+    onProgress?.('下载 uv 环境管理器')
     let response
     try {
       response = await fetch(url, { signal })
@@ -351,6 +392,7 @@ export class ManagedKaiwuRuntime {
       ? [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', installerPath]
       : [shell, installerPath]
 
+    onProgress?.('安装 uv 环境管理器')
     await this.runChecked(argv, { env, signal, code: 'UV_BOOTSTRAP_FAILED' })
 
     for (const candidate of privateUvCandidates(this.uvDir)) {
@@ -381,7 +423,7 @@ export class ManagedKaiwuRuntime {
     )
   }
 
-  async runChecked(argv, { env, signal, code, cwd = this.root }) {
+  async runChecked(argv, { env, signal, code, cwd = this.root, onProgress }) {
     signal?.throwIfAborted()
     let executable = argv[0]
     if (!isAbsolute(argv[0]) && !argv[0].includes('/') && !argv[0].includes('\\')) {
@@ -409,7 +451,7 @@ export class ManagedKaiwuRuntime {
     const onAbort = () => handle.terminate()
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      const { outcome, stdout, stderr } = await collectProcess(handle)
+      const { outcome, stdout, stderr } = await collectProcess(handle, onProgress)
       signal?.throwIfAborted()
       if (outcome?.exitCode !== 0) {
         const detail = (stderr || stdout).trim().slice(-4_000)
