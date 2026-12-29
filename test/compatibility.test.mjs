@@ -10,6 +10,7 @@ const supportedVersions = [
   '0.3.0-alpha.1',
   '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0',
   '0.3.1-rc.1', '0.3.1-rc.2', '0.3.1', '0.3.2-rc.1', '0.3.99',
+  '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0', '0.4.1-rc.1', '0.4.99',
 ]
 
 test('plugin passes the target DSH runtime compatibility gate without exemptions', () => {
@@ -32,7 +33,7 @@ test('compatibility gate checks DSH peers when engines.dsh is absent', () => {
 })
 
 test('plugin excludes DSH versions outside the declared range', () => {
-  for (const version of ['0.1.5-rc.1', '0.2.0-rc.1', '0.4.0-0', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
+  for (const version of ['0.1.5-rc.1', '0.2.0-rc.1', '0.5.0-0', '0.5.0-alpha.1', '0.5.0-rc.1', '0.5.0']) {
     assert.ok(evaluatePluginCompatibility(manifest, {}, version))
   }
 })

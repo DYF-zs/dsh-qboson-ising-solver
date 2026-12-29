@@ -1,6 +1,6 @@
 {
   "name": "dsh-qboson-ising-solver",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "QBoson Kaiwu combinatorial optimization, KPP energy modeling and SPQC hardware solving for DeepSeek Harness",
   "repository": {
     "type": "git",
@@ -51,7 +51,7 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.0-rc.2 <0.4.0-0"
+    "dsh": ">=0.2.0-rc.2 <0.5.0-0"
   },
   "dependencies": {
     "yaml": "^2.9.1"
